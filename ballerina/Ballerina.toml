@@ -11,12 +11,12 @@ version = "1.3.0"
 
 # TODO: drop `repository = "local"` once the `ai` streaming contract
 # (`chatAsStream`/`generateAsStream`/`ChatMessageChunk`) is released to Ballerina Central.
-# The published 1.13.0 does NOT carry it - this pin resolves a locally built bala, so CI
+# The published releases do NOT carry it - this pin resolves a locally built bala, so CI
 # cannot build this branch until that release lands.
 [[dependency]]
 org = "ballerina"
 name = "ai"
-version = "1.13.0"
+version = "1.19.0"
 repository = "local"
 
 [platform.java21]
