@@ -356,7 +356,8 @@ function testChatAsStreamMalformedChunk() returns error? {
 }
 
 // A stream that ends without a `done` chunk was cut short; reporting normal
-// completion would pass a partial answer off as a whole one.
+// completion would pass a partial answer off as a whole one. The spec requires
+// an `ai:LlmConnectionError` for a cut-off stream.
 @test:Config
 function testChatAsStreamTruncatedStreamFails() returns error? {
     stream<ai:ChatMessageChunk, ai:Error?> chunkStream = check ollamaStreamProvider->chatAsStream(
@@ -365,8 +366,8 @@ function testChatAsStreamTruncatedStreamFails() returns error? {
     if chunks !is ai:Error {
         test:assertFail("Expected a truncated stream to fail");
     }
-    test:assertTrue(chunks is ai:LlmInvalidResponseError, "Expected an ai:LlmInvalidResponseError");
-    test:assertTrue(chunks.message().includes("ended before the final chunk"), chunks.message());
+    test:assertTrue(chunks is ai:LlmConnectionError, "Expected an ai:LlmConnectionError");
+    test:assertTrue(chunks.message().includes("ended before the response was complete"), chunks.message());
 }
 
 // `generateAsStream` surfaces the same truncation, rather than returning a
@@ -379,7 +380,8 @@ function testGenerateAsStreamTruncatedStreamFails() returns error? {
     if text !is ai:Error {
         test:assertFail("Expected a truncated stream to fail");
     }
-    test:assertTrue(text.message().includes("ended before the final chunk"), text.message());
+    test:assertTrue(text is ai:LlmConnectionError, "Expected an ai:LlmConnectionError");
+    test:assertTrue(text.message().includes("ended before the response was complete"), text.message());
 }
 
 // Abandoning a stream part way must release it, and closing twice must be a

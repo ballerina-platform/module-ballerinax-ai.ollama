@@ -399,9 +399,9 @@ class OllamaChunkIterator {
                 // A well-formed Ollama stream always ends with a `done` chunk, so
                 // running out of bytes before one arrives means the response was cut
                 // short. Reporting completion here would pass a partial answer off as
-                // a whole one.
-                return self.failStream(error ai:LlmInvalidResponseError(
-                        "The model stream ended before the final chunk was received"));
+                // a whole one, so it fails as a connection error, as the spec requires.
+                return self.failStream(error ai:LlmConnectionError(
+                        "Streaming response from the model ended before the response was complete"));
             }
             string trimmedLine = line.trim();
             if trimmedLine == "" {
