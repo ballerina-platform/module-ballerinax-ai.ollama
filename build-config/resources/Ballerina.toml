@@ -1,6 +1,6 @@
 [package]
 authors = ["Ballerina"]
-distribution = "2201.12.0"
+distribution = "2201.14.0"
 keywords = ["Agent", "Ollama", "Model", "Provider", "Vendor/Ollama", "Area/AI & Machine Learning", "Type/Model Provider", "Type/Connector", "Name/Ollama Model Provider"]
 license = ["Apache-2.0"]
 icon="icon.png"
@@ -19,10 +19,10 @@ name = "ai"
 version = "1.19.0"
 repository = "local"
 
-[platform.java21]
+[platform.java25]
 graalvmCompatible = true
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "io.ballerina.lib"
 artifactId = "ai.ollama-native"
 version = "@toml.version@"
