@@ -155,13 +155,60 @@ public isolated client class ModelProvider {
             span.addTools(tools);
         }
 
-        // Ollama streams newline-delimited JSON rather than Server-Sent Events, so
-        // the raw response is consumed as a byte stream and split into lines.
         json|ai:Error payload = self.prepareRequestPayload(messages, tools, stop, true);
         if payload is ai:Error {
             span.close(payload);
             return payload;
         }
+        return self.openChunkStream(payload, span);
+    }
+
+    # Sends a streaming chat request to the model using the given prompt and streams
+    # back the generated answer as text fragments.
+    #
+    # Streaming produces text only: structured types have no valid intermediate state,
+    # so use `generate` for structured output. When the model stops at its token limit,
+    # the stream ends with an `ai:LlmInvalidGenerationError` after the text received so far.
+    #
+    # As with `chatAsStream`, a long generation can outlive the client's default timeout;
+    # raise `timeout` in the connection configuration when that is a risk.
+    #
+    # + prompt - The prompt to use in the chat request
+    # + return - A stream of text fragments, or an error in-case of failures
+    isolated remote function generateAsStream(ai:Prompt prompt) returns stream<string, ai:Error?>|ai:Error {
+        observe:GenerateContentSpan span = observe:createGenerateContentSpan(self.modelType);
+        span.addProvider("ollama");
+        span.addTemperature(self.temperature);
+
+        ChatContent|ai:Error content = generateChatCreationContent(prompt, addResultsToolDirective = false);
+        if content is ai:Error {
+            span.close(content);
+            return content;
+        }
+        map<json> userMessage = {role: ai:USER, "content": content.text};
+        if content.images.length() > 0 {
+            userMessage["images"] = content.images;
+        }
+        map<json>[] messages = [userMessage];
+        span.addInputMessages(messages);
+        map<json> payload = {
+            model: self.modelType,
+            messages,
+            'stream: true,
+            options: {...self.modleParameters}
+        };
+        stream<ai:ChatMessageChunk, ai:Error?> chunks = check self.openChunkStream(payload, span);
+        // `toTextStream` yields the answer text and ends with an `ai:LlmInvalidGenerationError`
+        // when the model stops before finishing the answer, as the spec requires.
+        return ai:toTextStream(chunks);
+    }
+
+    // Sends a streaming request to /api/chat and returns its chunk stream. The span is closed
+    // here if the request fails, and by the returned stream's iterator otherwise.
+    private isolated function openChunkStream(json payload, StreamSpan span)
+            returns stream<ai:ChatMessageChunk, ai:Error?>|ai:Error {
+        // Ollama streams newline-delimited JSON rather than Server-Sent Events, so
+        // the raw response is consumed as a byte stream and split into lines.
         http:Response|error response = self.ollamaClient->post("/api/chat", payload);
         if response is error {
             ai:Error err = error ai:LlmConnectionError("Error while connecting to ollama for streaming", response);
@@ -185,22 +232,6 @@ public isolated client class ModelProvider {
         // being consumed, and the iterator closes it once the stream ends.
         stream<ai:ChatMessageChunk, ai:Error?> chunkStream = new (new OllamaChunkIterator(byteStream, span));
         return chunkStream;
-    }
-
-    # Sends a streaming chat request to the model using the given prompt and streams
-    # back the generated answer as text fragments.
-    #
-    # Streaming produces text only: structured types have no valid intermediate state,
-    # so use `generate` for structured output.
-    #
-    # As with `chatAsStream`, a long generation can outlive the client's default timeout;
-    # raise `timeout` in the connection configuration when that is a risk.
-    #
-    # + prompt - The prompt to use in the chat request
-    # + return - A stream of text fragments, or an error in-case of failures
-    isolated remote function generateAsStream(ai:Prompt prompt) returns stream<string, ai:Error?>|ai:Error {
-        stream<ai:ChatMessageChunk, ai:Error?> chunks = check self->chatAsStream({role: ai:USER, content: prompt});
-        return new stream<string, ai:Error?>(new ChunkTextIterator(chunks));
     }
 
     private isolated function prepareRequestPayload(ai:ChatMessage[]|ai:ChatUserMessage messages,
@@ -373,7 +404,7 @@ const int MAX_BUFFERED_LINE_BYTES = 10 * 1024 * 1024;
 # stream tool-call arguments in fragments.
 class OllamaChunkIterator {
     private stream<byte[], error?> byteStream;
-    private observe:ChatSpan span;
+    private StreamSpan span;
     private byte[] buffer = [];
     private boolean byteStreamDrained = false;
     private boolean streamComplete = false;
@@ -381,7 +412,7 @@ class OllamaChunkIterator {
     private int nextToolCallIndex = 0;
     private boolean sawToolCalls = false;
 
-    isolated function init(stream<byte[], error?> byteStream, observe:ChatSpan span) {
+    isolated function init(stream<byte[], error?> byteStream, StreamSpan span) {
         self.byteStream = byteStream;
         self.span = span;
     }
@@ -566,33 +597,3 @@ isolated function decodeLine(byte[] lineBytes) returns string|ai:Error {
     return line;
 }
 
-# Projects a normalized `ai:ChatMessageChunk` stream onto its answer text,
-# yielding each non-empty `content` fragment and skipping reasoning, tool-call
-# and finish-only chunks. Backs `ModelProvider.generateAsStream`.
-class ChunkTextIterator {
-    private stream<ai:ChatMessageChunk, ai:Error?> chunks;
-
-    isolated function init(stream<ai:ChatMessageChunk, ai:Error?> chunks) {
-        self.chunks = chunks;
-    }
-
-    public isolated function next() returns record {|string value;|}|ai:Error? {
-        while true {
-            record {|ai:ChatMessageChunk value;|}|ai:Error? next = self.chunks.next();
-            if next is () {
-                return ();
-            }
-            if next is ai:Error {
-                return next;
-            }
-            string? content = next.value.content;
-            if content is string && content.length() > 0 {
-                return {value: content};
-            }
-        }
-    }
-
-    public isolated function close() returns ai:Error? {
-        return self.chunks.close();
-    }
-}

@@ -244,6 +244,37 @@ function testGenerateAsStreamSkipsNonTextChunks() returns error? {
     test:assertEquals(content, "");
 }
 
+// The spec requires `generateAsStream` to end with an `ai:LlmInvalidGenerationError`
+// after the text received so far when the model stops at its token limit.
+@test:Config
+function testGenerateAsStreamLengthFailsAfterText() returns error? {
+    stream<string, ai:Error?> textStream = check ollamaStreamProvider->generateAsStream(`${SCENARIO_LENGTH}`);
+    record {|string value;|}|ai:Error? first = textStream.next();
+    if first !is record {|string value;|} {
+        test:assertFail("Expected the text received before the token limit");
+    }
+    test:assertEquals(first.value, "Hel");
+    record {|string value;|}|ai:Error? second = textStream.next();
+    if second !is ai:LlmInvalidGenerationError {
+        test:assertFail(string `Expected an ai:LlmInvalidGenerationError, got: ${(typeof second).toString()}`);
+    }
+}
+
+// `generateAsStream` takes the same prompts as `generate`: an image document goes
+// onto the wire as an Ollama `images` entry.
+@test:Config
+function testGenerateAsStreamSendsImages() returns error? {
+    ai:ImageDocument image = {content: sampleBinaryData};
+    stream<string, ai:Error?> textStream = check ollamaStreamProvider->generateAsStream(`Describe ${image}`);
+    _ = check collectText(textStream);
+    json[] sent = getLastStreamRequestMessages();
+    test:assertEquals(sent.length(), 1);
+    test:assertEquals(check sent[0].role, "user");
+    test:assertEquals(check sent[0].images, [sampleStringData]);
+    string content = check sent[0].content;
+    test:assertFalse(content.includes(GET_RESULTS_TOOL), "generateAsStream must not ask for the getResults tool");
+}
+
 // Guards the mapping bug where a single `ai:ChatUserMessage` — the shape
 // `generateAsStream` builds internally — went onto the wire with role "tool".
 @test:Config

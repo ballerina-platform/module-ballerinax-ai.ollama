@@ -15,6 +15,7 @@
 // under the License.
 
 import ballerina/ai;
+import ballerina/ai.observe;
 import ballerina/data.jsondata;
 import ballerina/http;
 
@@ -230,6 +231,20 @@ type OllamaChatStreamResponse record {
 // `ai` type can hold is mapped; timings, log probabilities and token counts are
 // reported straight to the span instead, since the normalized chunk type does
 // not carry them.
+
+# The span of a streamed response: the chat span of `chatAsStream` or the
+# generate-content span of `generateAsStream`. Both match it structurally. It's
+# declared here because `observe:LlmSpan` doesn't expose `close` outside the `ai`
+# module.
+type StreamSpan isolated object {
+    public isolated function addResponseModel(string modelName);
+    public isolated function addInputTokenCount(int count);
+    public isolated function addOutputTokenCount(int count);
+    public isolated function addFinishReason(string|string[] reason);
+    public isolated function addOutputType(observe:OutputType outputType);
+    public isolated function addOutputMessages(json messages);
+    public isolated function close(error? err = ());
+};
 
 # The `done_reason` Ollama reports when generation ended at a natural stop point
 # or a provided stop sequence.
