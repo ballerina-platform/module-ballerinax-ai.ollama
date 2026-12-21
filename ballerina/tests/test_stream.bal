@@ -15,6 +15,8 @@
 // under the License.
 
 import ballerina/ai;
+import ballerina/ai.observe;
+import ballerina/io;
 import ballerina/test;
 
 const STREAM_SERVICE_URL = "http://localhost:8081/streaming";
@@ -457,4 +459,54 @@ isolated function collectText(stream<string, ai:Error?> textStream) returns stri
         return next;
     }
     return content;
+}
+
+// Builds a chunk stream over `ndjson` directly, so a test can inspect the iterator behind it.
+isolated function newChunkStream(string ndjson, boolean recordOutput = true)
+        returns [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] {
+    stream<byte[], io:Error?> byteStream = new (new ChunkedByteIterator(ndjson.toBytes(), 7));
+    OllamaChunkIterator iterator = new (byteStream, observe:createChatSpan("llama2"), recordOutput);
+    return [new stream<ai:ChatMessageChunk, ai:Error?>(iterator), iterator];
+}
+
+// The span records the streamed answer as the output message, as `chat` does.
+@test:Config
+function testStreamRecordsTextOutputMessage() returns error? {
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, iterator] = newChunkStream(TEXT_NDJSON);
+    _ = check collectChunks(chunks);
+    test:assertEquals(iterator.outputMessage(), {role: ai:ASSISTANT, content: "Hello, 🌍 world!", toolCalls: ()});
+}
+
+@test:Config
+function testStreamRecordsToolCallOutputMessage() returns error? {
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, iterator] =
+        newChunkStream(TOOL_CALL_NDJSON);
+    _ = check collectChunks(chunks);
+    test:assertEquals(iterator.outputMessage(), {
+        role: ai:ASSISTANT,
+        content: (),
+        toolCalls: [
+            {name: "getWeather", arguments: {city: "Colombo"}},
+            {name: "getTime", arguments: {zone: "IST"}}
+        ]
+    });
+}
+
+// A stream closed early records the answer received up to that point.
+@test:Config
+function testStreamRecordsPartialOutputOnEarlyClose() returns error? {
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, iterator] = newChunkStream(TEXT_NDJSON);
+    record {|ai:ChatMessageChunk value;|}|ai:Error? first = chunks.next();
+    test:assertTrue(first is record {|ai:ChatMessageChunk value;|}, "Expected a first chunk");
+    check chunks.close();
+    test:assertEquals(iterator.outputMessage(), {role: ai:ASSISTANT, content: "Hello", toolCalls: ()});
+}
+
+// With tracing off, the stream doesn't keep the answer in memory.
+@test:Config
+function testStreamKeepsNoOutputWithoutTracing() returns error? {
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, iterator] =
+        newChunkStream(TEXT_NDJSON, recordOutput = false);
+    _ = check collectChunks(chunks);
+    test:assertEquals(iterator.outputMessage(), ());
 }

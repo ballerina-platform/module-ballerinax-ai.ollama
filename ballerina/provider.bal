@@ -20,6 +20,7 @@ import ballerina/data.jsondata;
 import ballerina/http;
 import ballerina/jballerina.java;
 import ballerina/log;
+import ballerina/observe as tracing;
 
 const DEFAULT_OLLAMA_SERVICE_URL = "http://localhost:11434";
 const TOOL_ROLE = "tool";
@@ -432,10 +433,19 @@ class OllamaChunkIterator {
     private boolean byteStreamClosed = false;
     private int nextToolCallIndex = 0;
     private boolean sawToolCalls = false;
+    // Whether the streamed answer is kept for the span. Off when tracing is disabled, so a stream
+    // doesn't hold the whole response in memory for a span that records nothing.
+    private final boolean recordOutput;
+    // The streamed answer text fragments, joined only when the output is recorded.
+    private final string[] contentFragments = [];
+    // The tool calls received so far, in the order they arrived.
+    private final ai:FunctionCall[] outputToolCalls = [];
 
-    isolated function init(stream<byte[], error?> byteStream, StreamSpan span) {
+    isolated function init(stream<byte[], error?> byteStream, StreamSpan span,
+            boolean recordOutput = tracing:isTracingEnabled()) {
         self.byteStream = byteStream;
         self.span = span;
+        self.recordOutput = recordOutput;
     }
 
     public isolated function next() returns record {|ai:ChatMessageChunk value;|}|ai:Error? {
@@ -484,6 +494,9 @@ class OllamaChunkIterator {
                 self.nextToolCallIndex += toolCalls.length();
                 self.sawToolCalls = true;
             }
+            if self.recordOutput {
+                self.collectOutput(chunk.message);
+            }
 
             ai:ChatMessageChunk aiChunk = toAiChunk(chunk, toolCallIndexOffset, self.sawToolCalls);
             if chunk.done {
@@ -509,6 +522,7 @@ class OllamaChunkIterator {
         }
         self.byteStreamClosed = true;
         // A caller that abandons the stream early still ends the span here.
+        self.recordOutputMessage();
         closeStreamSpan(self.span);
         error? result = self.byteStream.close();
         if result is error {
@@ -536,7 +550,46 @@ class OllamaChunkIterator {
         if completionTokens is int {
             self.span.addOutputTokenCount(completionTokens);
         }
-        self.span.addOutputType(observe:TEXT);
+    }
+
+    # Keeps the answer text and tool calls of a streamed message for the span.
+    #
+    # + message - The message of a raw chunk
+    private isolated function collectOutput(OllamaMessage message) {
+        if message.content.length() > 0 {
+            self.contentFragments.push(message.content);
+        }
+        OllamaToolCall[]? toolCalls = message?.tool_calls;
+        if toolCalls is OllamaToolCall[] {
+            foreach OllamaToolCall toolCall in toolCalls {
+                self.outputToolCalls.push({name: toolCall.'function.name, arguments: toolCall.'function.arguments});
+            }
+        }
+    }
+
+    # Returns the assistant message assembled from the chunks received so far, as `chat` would
+    # have returned it, or `()` if no answer text or tool call was received.
+    #
+    # + return - The assembled message, or `()`
+    isolated function outputMessage() returns ai:ChatAssistantMessage? {
+        string content = string:'join("", ...self.contentFragments);
+        if content.length() == 0 && self.outputToolCalls.length() == 0 {
+            return ();
+        }
+        ai:ChatAssistantMessage message = {role: ai:ASSISTANT, content: content.length() > 0 ? content : ()};
+        if self.outputToolCalls.length() > 0 {
+            message.toolCalls = self.outputToolCalls.clone();
+        }
+        return message;
+    }
+
+    # Records the answer received so far as the span's output, before the span is closed.
+    private isolated function recordOutputMessage() {
+        ai:ChatAssistantMessage? output = self.outputMessage();
+        if output is ai:ChatAssistantMessage {
+            self.span.addOutputType(observe:TEXT);
+            self.span.addOutputMessages(output);
+        }
     }
 
     # Terminates the stream and surfaces `err`, so that a caller driving the
@@ -561,6 +614,7 @@ class OllamaChunkIterator {
             return;
         }
         self.byteStreamClosed = true;
+        self.recordOutputMessage();
         closeStreamSpan(self.span, err);
         error? closeResult = self.byteStream.close();
         if closeResult is error {
