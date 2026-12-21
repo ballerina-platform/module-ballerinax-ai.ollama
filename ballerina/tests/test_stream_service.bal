@@ -22,6 +22,7 @@ import ballerina/test;
 const SCENARIO_TOOL_CALL_CUT_OFF = "scenario:tool-call-cut-off";
 const SCENARIO_LENGTH = "scenario:length";
 const SCENARIO_UNKNOWN_DONE_REASON = "scenario:unknown-done-reason";
+const SCENARIO_NO_DONE_REASON = "scenario:no-done-reason";
 const SCENARIO_SERVER_ERROR = "scenario:server-error";
 const SCENARIO_MID_STREAM_ERROR = "scenario:mid-stream-error";
 const SCENARIO_MALFORMED = "scenario:malformed";
@@ -80,6 +81,9 @@ isolated function selectNdjson(string content) returns string {
     }
     if content.includes(SCENARIO_UNKNOWN_DONE_REASON) {
         return UNKNOWN_DONE_REASON_NDJSON;
+    }
+    if content.includes(SCENARIO_NO_DONE_REASON) {
+        return NO_DONE_REASON_NDJSON;
     }
     if content.includes(SCENARIO_MID_STREAM_ERROR) {
         return MID_STREAM_ERROR_NDJSON;

@@ -295,18 +295,19 @@ isolated function toAiChunk(OllamaChatStreamResponse chunk, int toolCallIndexOff
     return {role: ai:ASSISTANT, content: mappedContent, reasoning, toolCalls, finishReason};
 }
 
-# Safely maps an Ollama `done_reason` onto the `ai:FinishReason` enum. Ollama
-# also reports lifecycle reasons such as "load" and "unload", which have no
-# counterpart in the `ai` enum and map to `()`.
+# Maps an Ollama `done_reason` onto the `ai:FinishReason` enum. Ollama also
+# reports lifecycle reasons such as "load" and "unload", which have no
+# counterpart in the `ai` enum. Those, and a missing reason, map to `OTHER`, so
+# that the final chunk always carries a finish reason.
 #
 # + doneReason - The `done_reason` from the terminal chunk
-# + return - The mapped `ai:FinishReason`, or `()` when absent/unrepresentable
-isolated function mapFinishReason(string? doneReason) returns ai:FinishReason? {
+# + return - The mapped `ai:FinishReason`
+isolated function mapFinishReason(string? doneReason) returns ai:FinishReason {
     if doneReason == DONE_REASON_STOP {
         return ai:STOP;
     }
     if doneReason == DONE_REASON_LENGTH {
         return ai:LENGTH;
     }
-    return ();
+    return ai:OTHER;
 }

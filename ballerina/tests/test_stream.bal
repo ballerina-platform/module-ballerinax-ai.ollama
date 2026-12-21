@@ -125,6 +125,11 @@ final string UNKNOWN_DONE_REASON_NDJSON = toNdjson([
     }
 ]);
 
+final string NO_DONE_REASON_NDJSON = toNdjson([
+    {model: "llama2", created_at: CREATED_AT, message: {role: "assistant", content: "Hi"}, done: false},
+    {model: "llama2", created_at: CREATED_AT, message: {role: "assistant", content: ""}, done: true}
+]);
+
 // Ollama reports a mid-stream failure as a bare `{"error": "..."}` object.
 final string MID_STREAM_ERROR_NDJSON =
     toNdjson([{model: "llama2", created_at: CREATED_AT, message: {role: "assistant", content: "Hi"}, done: false}]) +
@@ -308,13 +313,24 @@ function testChatAsStreamLengthFinishReason() returns error? {
 }
 
 // Ollama's lifecycle reasons ("load", "unload") have no `ai:FinishReason`
-// counterpart and must map to `()` rather than failing the stream.
+// counterpart. The spec requires them to map to `OTHER`, so the final chunk
+// always carries a finish reason.
 @test:Config
 function testChatAsStreamUnknownDoneReason() returns error? {
     stream<ai:ChatMessageChunk, ai:Error?> chunkStream = check ollamaStreamProvider->chatAsStream(
         [{role: ai:USER, content: SCENARIO_UNKNOWN_DONE_REASON}]);
     ai:ChatMessageChunk[] chunks = check collectChunks(chunkStream);
-    test:assertEquals(chunks[chunks.length() - 1].finishReason, ());
+    test:assertEquals(chunks[chunks.length() - 1].finishReason, ai:OTHER);
+}
+
+// A final chunk without a `done_reason` still ends the answer, so it also
+// carries `OTHER`.
+@test:Config
+function testChatAsStreamMissingDoneReason() returns error? {
+    stream<ai:ChatMessageChunk, ai:Error?> chunkStream = check ollamaStreamProvider->chatAsStream(
+        [{role: ai:USER, content: SCENARIO_NO_DONE_REASON}]);
+    ai:ChatMessageChunk[] chunks = check collectChunks(chunkStream);
+    test:assertEquals(chunks[chunks.length() - 1].finishReason, ai:OTHER);
 }
 
 @test:Config
