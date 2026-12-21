@@ -141,21 +141,33 @@ public isolated client class ModelProvider {
     isolated remote function chatAsStream(ai:ChatMessage[]|ai:ChatUserMessage messages,
             ai:ChatCompletionFunctions[] tools = [], string? stop = ())
             returns stream<ai:ChatMessageChunk, ai:Error?>|ai:Error {
+        json|ai:Error inputMessage = convertMessageToJson(messages);
+        json|ai:Error payload = self.prepareRequestPayload(messages, tools, stop, true);
+        // The span stays open while the stream is read, so it's started on a separate strand. Started
+        // on the caller's strand, it would still be the strand's current span when this method returns,
+        // and the caller's later spans would be nested under it.
+        future<stream<ai:ChatMessageChunk, ai:Error?>|ai:Error> opened = start self.openChatStream(
+                payload is ai:Error ? payload : payload.cloneReadOnly(),
+                inputMessage is ai:Error ? () : inputMessage.cloneReadOnly(), tools.cloneReadOnly(), stop);
+        return wait opened;
+    }
+
+    // Starts the chat span and opens the chat stream; `chatAsStream` runs it on a separate strand.
+    private isolated function openChatStream(json & readonly|ai:Error payload, json & readonly inputMessage,
+            ai:ChatCompletionFunctions[] & readonly tools, string? stop)
+            returns stream<ai:ChatMessageChunk, ai:Error?>|ai:Error {
         observe:ChatSpan span = observe:createChatSpan(self.modelType);
         span.addProvider("ollama");
         if stop is string {
             span.addStopSequence(stop);
         }
         span.addTemperature(self.temperature);
-        json|ai:Error inputMessage = convertMessageToJson(messages);
-        if inputMessage is json {
+        if inputMessage !is () {
             span.addInputMessages(inputMessage);
         }
         if tools.length() > 0 {
             span.addTools(tools);
         }
-
-        json|ai:Error payload = self.prepareRequestPayload(messages, tools, stop, true);
         if payload is ai:Error {
             span.close(payload);
             return payload;
@@ -176,11 +188,20 @@ public isolated client class ModelProvider {
     # + prompt - The prompt to use in the chat request
     # + return - A stream of text fragments, or an error in-case of failures
     isolated remote function generateAsStream(ai:Prompt prompt) returns stream<string, ai:Error?>|ai:Error {
+        ChatContent|ai:Error content = generateChatCreationContent(prompt, addResultsToolDirective = false);
+        // Started on a separate strand for the same reason as `chatAsStream`.
+        future<stream<string, ai:Error?>|ai:Error> opened =
+            start self.openGenerateStream(content is ai:Error ? content : content.cloneReadOnly());
+        return wait opened;
+    }
+
+    // Starts the generate-content span and opens the text stream; `generateAsStream` runs it on a
+    // separate strand.
+    private isolated function openGenerateStream(ChatContent & readonly|ai:Error content)
+            returns stream<string, ai:Error?>|ai:Error {
         observe:GenerateContentSpan span = observe:createGenerateContentSpan(self.modelType);
         span.addProvider("ollama");
         span.addTemperature(self.temperature);
-
-        ChatContent|ai:Error content = generateChatCreationContent(prompt, addResultsToolDirective = false);
         if content is ai:Error {
             span.close(content);
             return content;
@@ -488,7 +509,7 @@ class OllamaChunkIterator {
         }
         self.byteStreamClosed = true;
         // A caller that abandons the stream early still ends the span here.
-        self.span.close();
+        closeStreamSpan(self.span);
         error? result = self.byteStream.close();
         if result is error {
             return error ai:Error("Error while closing the model stream", result);
@@ -540,7 +561,7 @@ class OllamaChunkIterator {
             return;
         }
         self.byteStreamClosed = true;
-        self.span.close(err);
+        closeStreamSpan(self.span, err);
         error? closeResult = self.byteStream.close();
         if closeResult is error {
             log:printDebug("Failed to close the model stream", closeResult);
@@ -597,3 +618,17 @@ isolated function decodeLine(byte[] lineBytes) returns string|ai:Error {
     return line;
 }
 
+
+# Closes the span of a streamed response on a separate strand. Closing a span makes its parent the
+# current span of the strand that closes it, so closing it on the strand that reads the stream would
+# nest that strand's later spans under the call that opened the stream.
+#
+# + span - The span of the streamed response
+# + err - The error the stream ended with, if any
+isolated function closeStreamSpan(StreamSpan span, error? err = ()) {
+    future<()> closed = start span.close(err);
+    error? result = wait closed;
+    if result is error {
+        log:printError("Failed to close the span of a streaming response", result);
+    }
+}
