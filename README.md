@@ -16,7 +16,10 @@ Alongside `chat` and `generate`, the provider supports streaming responses:
   newline-delimited JSON onto the same chunk shape every `ballerina/ai` provider uses.
 - `generateAsStream` streams the generated answer as text fragments. Streaming produces
   text only: structured types have no valid intermediate state, so use `generate` for
-  structured output.
+  structured output. When the model stops at its token limit (`numPredict`), the stream
+  ends with an `ai:LlmInvalidGenerationError` after the text received so far.
+
+A stream that ends before Ollama sends its final chunk ends with an `ai:LlmConnectionError`.
 
 ```ballerina
 import ballerina/ai;
