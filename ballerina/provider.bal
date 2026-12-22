@@ -130,10 +130,9 @@ public isolated client class ModelProvider {
 
     # Sends a streaming chat request to the Ollama model with the given messages and tools.
     #
-    # The returned stream holds the connection open for as long as the model keeps
-    # producing tokens, so a long generation can outlive the client's default timeout;
-    # raise `timeout` in the connection configuration when that is a risk. Close the
-    # stream if iteration stops early, so the connection is released.
+    # The connection's `timeout` limits how long the connection can stay silent, so a stream that
+    # keeps producing tokens isn't cut off; raise `timeout` when the first chunk can take long,
+    # for example while Ollama loads the model. Close the stream if iteration stops early.
     #
     # + messages - List of chat messages or user message
     # + tools - Tool definitions to be used for the tool call
@@ -183,8 +182,7 @@ public isolated client class ModelProvider {
     # so use `generate` for structured output. When the model stops at its token limit,
     # the stream ends with an `ai:LlmInvalidGenerationError` after the text received so far.
     #
-    # As with `chatAsStream`, a long generation can outlive the client's default timeout;
-    # raise `timeout` in the connection configuration when that is a risk.
+    # As with `chatAsStream`, raise `timeout` when the first chunk can take long.
     #
     # + prompt - The prompt to use in the chat request
     # + return - A stream of text fragments, or an error in-case of failures

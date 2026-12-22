@@ -38,16 +38,22 @@ public function main() returns error? {
 ```
 
 A `foreach`/`from` over the stream closes it once iteration finishes. When driving the
-stream by hand with `next()`, call `close()` if you stop early, so the underlying
-connection is released.
+stream by hand with `next()`, call `close()` if you stop early. Closing the stream stops
+reading it, but Ollama currently keeps generating the rest of the answer, so a later
+request to the same model may wait until that answer is finished.
 
-Because a streamed generation holds the connection open for as long as the model keeps
-producing tokens, a long generation can outlive the HTTP client's default timeout. Raise
-it through the connection configuration when generating long answers:
+The connection's `timeout` limits how long the connection can stay silent, not how long a
+stream can last: a stream that keeps producing tokens isn't cut off. The risk is a long
+wait before the first chunk arrives, for example while Ollama loads the model, evaluates
+a long prompt, or finishes other requests first. Raise `timeout` when that can happen:
 
 ```ballerina
 ai:ModelProvider model = check new ollama:ModelProvider("llama3.2", timeout = 300);
 ```
+
+Reasoning from thinking models arrives as `reasoning` chunks when Ollama sends it. The
+provider doesn't set Ollama's `think` option, so whether a model sends its reasoning
+depends on the model and on the Ollama version's default.
 
 ## Issues and projects
 
