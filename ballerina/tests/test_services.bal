@@ -64,6 +64,17 @@ service /llm on new http:Listener(8080) {
         return getTestServiceResponse(content);
     }
 
+    // A single `ai:ChatUserMessage` passed to `chat` goes on the wire as one "user" message.
+    resource function post user/api/chat(map<json> payload) returns OllamaResponse|error {
+        test:assertEquals(payload.'stream, false);
+        json[] messages = check payload.messages.ensureType();
+        test:assertEquals(messages, [{role: "user", content: "Say hello"}]);
+        return {
+            model: "llama2",
+            message: {content: "Hello!", role: "assistant"}
+        };
+    }
+
     resource function post history/api/chat(map<json> payload)
                 returns OllamaResponse|error {
         json[] messages = check payload.messages.ensureType();

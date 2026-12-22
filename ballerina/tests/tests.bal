@@ -41,6 +41,14 @@ function testAssistantToolCallHistorySerialization() returns error? {
     test:assertEquals(response.content, "465");
 }
 
+// A single `ai:ChatUserMessage` used to go on the wire with role "tool"; it must go as "user".
+@test:Config
+function testChatSendsSingleUserMessageAsUser() returns error? {
+    ModelProvider chatProvider = check new ("llama2", SERVICE_URL + "/user", {seed: 11});
+    ai:ChatAssistantMessage response = check chatProvider->chat({role: ai:USER, content: "Say hello"});
+    test:assertEquals(response.content, "Hello!");
+}
+
 @test:Config
 function testGenerateMethodWithBasicReturnType() returns ai:Error? {
     int|error rating = ollamaProvider->generate(`Rate this blog out of 10.
