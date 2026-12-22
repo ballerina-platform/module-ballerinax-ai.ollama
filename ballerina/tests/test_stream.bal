@@ -462,10 +462,10 @@ isolated function collectText(stream<string, ai:Error?> textStream) returns stri
 }
 
 // Builds a chunk stream over `ndjson` directly, so a test can inspect the iterator behind it.
-isolated function newChunkStream(string ndjson, boolean recordOutput = true)
-        returns [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] {
-    stream<byte[], io:Error?> byteStream = new (new ChunkedByteIterator(ndjson.toBytes(), 7));
-    OllamaChunkIterator iterator = new (byteStream, observe:createChatSpan("llama2"), recordOutput);
+isolated function newChunkStream(string ndjson, boolean recordOutput = true, int readSize = 7,
+        int maxLineBytes = MAX_BUFFERED_LINE_BYTES) returns [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] {
+    stream<byte[], io:Error?> byteStream = new (new ChunkedByteIterator(ndjson.toBytes(), readSize));
+    OllamaChunkIterator iterator = new (byteStream, observe:createChatSpan("llama2"), recordOutput, maxLineBytes);
     return [new stream<ai:ChatMessageChunk, ai:Error?>(iterator), iterator];
 }
 
@@ -509,4 +509,42 @@ function testStreamKeepsNoOutputWithoutTracing() returns error? {
         newChunkStream(TEXT_NDJSON, recordOutput = false);
     _ = check collectChunks(chunks);
     test:assertEquals(iterator.outputMessage(), ());
+}
+
+// A read that holds many lines at once yields the same chunks as small reads.
+@test:Config
+function testStreamWithManyLinesInOneRead() returns error? {
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [small, _] = newChunkStream(TOOL_CALL_NDJSON);
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [whole, _] =
+        newChunkStream(TOOL_CALL_NDJSON, readSize = TOOL_CALL_NDJSON.toBytes().length());
+    test:assertEquals(check collectChunks(whole), check collectChunks(small));
+}
+
+// The line limit counts only the unfinished line, so a read bigger than the limit that is
+// made of complete lines is accepted.
+@test:Config
+function testStreamLineLimitCountsOnlyTheUnfinishedLine() returns error? {
+    int longestLine = 0;
+    foreach string line in re `\n`.split(TEXT_NDJSON) {
+        longestLine = int:max(longestLine, line.toBytes().length());
+    }
+    int lineLimit = longestLine + 1;
+    test:assertTrue(TEXT_NDJSON.toBytes().length() > lineLimit, "The payload must be bigger than the lineLimit");
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, _] =
+        newChunkStream(TEXT_NDJSON, readSize = TEXT_NDJSON.toBytes().length(), maxLineBytes = lineLimit);
+    ai:ChatMessageChunk[] collected = check collectChunks(chunks);
+    test:assertEquals(collected[collected.length() - 1].finishReason, ai:STOP);
+}
+
+// A line longer than the lineLimit, with no delimiter, still fails.
+@test:Config
+function testStreamLineLimitRejectsAnOverlongLine() {
+    string line = string:'join("", ...from int i in 0 ..< 100 select "x");
+    [stream<ai:ChatMessageChunk, ai:Error?>, OllamaChunkIterator] [chunks, _] =
+        newChunkStream(line, maxLineBytes = 64);
+    ai:ChatMessageChunk[]|ai:Error result = collectChunks(chunks);
+    if result !is ai:LlmInvalidResponseError {
+        test:assertFail("Expected an ai:LlmInvalidResponseError for an overlong line");
+    }
+    test:assertTrue(result.message().includes("without a line delimiter"), result.message());
 }

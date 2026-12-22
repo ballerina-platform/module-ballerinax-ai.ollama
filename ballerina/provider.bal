@@ -426,6 +426,10 @@ class OllamaChunkIterator {
     private stream<byte[], error?> byteStream;
     private StreamSpan span;
     private byte[] buffer = [];
+    // Start of the first line in `buffer` not yet returned.
+    private int lineStart = 0;
+    // Where to resume looking for the next line delimiter, so each byte is scanned once.
+    private int scanFrom = 0;
     private boolean byteStreamDrained = false;
     private boolean streamComplete = false;
     private boolean byteStreamClosed = false;
@@ -434,16 +438,19 @@ class OllamaChunkIterator {
     // Whether the streamed answer is kept for the span. Off when tracing is disabled, so a stream
     // doesn't hold the whole response in memory for a span that records nothing.
     private final boolean recordOutput;
+    // The most bytes held while waiting for a line delimiter.
+    private final int maxLineBytes;
     // The streamed answer text fragments, joined only when the output is recorded.
     private final string[] contentFragments = [];
     // The tool calls received so far, in the order they arrived.
     private final ai:FunctionCall[] outputToolCalls = [];
 
     isolated function init(stream<byte[], error?> byteStream, StreamSpan span,
-            boolean recordOutput = tracing:isTracingEnabled()) {
+            boolean recordOutput = tracing:isTracingEnabled(), int maxLineBytes = MAX_BUFFERED_LINE_BYTES) {
         self.byteStream = byteStream;
         self.span = span;
         self.recordOutput = recordOutput;
+        self.maxLineBytes = maxLineBytes;
     }
 
     public isolated function next() returns record {|ai:ChatMessageChunk value;|}|ai:Error? {
@@ -627,18 +634,30 @@ class OllamaChunkIterator {
     # + return - The next line, `()` once the byte stream is exhausted, or an error
     private isolated function nextLine() returns string?|ai:Error {
         while true {
-            int? newlineIndex = self.buffer.indexOf(NEWLINE);
+            // Only the bytes not scanned yet are searched, so a read that holds many lines
+            // is scanned once rather than once per line.
+            int? newlineIndex = self.buffer.indexOf(NEWLINE, self.scanFrom);
             if newlineIndex is int {
-                byte[] lineBytes = self.buffer.slice(0, newlineIndex);
-                self.buffer = self.buffer.slice(newlineIndex + 1);
+                byte[] lineBytes = self.buffer.slice(self.lineStart, newlineIndex);
+                self.lineStart = newlineIndex + 1;
+                self.scanFrom = newlineIndex + 1;
                 return decodeLine(lineBytes);
             }
+            self.scanFrom = self.buffer.length();
+            int pendingBytes = self.buffer.length() - self.lineStart;
+            // Only the bytes of the unfinished line count towards the limit.
+            if pendingBytes > self.maxLineBytes {
+                return error ai:LlmInvalidResponseError(string `The model stream produced more than ${
+                        self.maxLineBytes} bytes without a line delimiter`);
+            }
             if self.byteStreamDrained {
-                if self.buffer.length() == 0 {
+                if pendingBytes == 0 {
                     return ();
                 }
-                byte[] lineBytes = self.buffer;
+                byte[] lineBytes = self.buffer.slice(self.lineStart);
                 self.buffer = [];
+                self.lineStart = 0;
+                self.scanFrom = 0;
                 return decodeLine(lineBytes);
             }
             record {|byte[] value;|}|error? next = self.byteStream.next();
@@ -649,11 +668,13 @@ class OllamaChunkIterator {
                 self.byteStreamDrained = true;
                 continue;
             }
-            self.buffer.push(...next.value);
-            if self.buffer.length() > MAX_BUFFERED_LINE_BYTES {
-                return error ai:LlmInvalidResponseError(string `The model stream produced more than ${
-                        MAX_BUFFERED_LINE_BYTES} bytes without a line delimiter`);
+            // Drop the lines already returned once per read, not once per line.
+            if self.lineStart > 0 {
+                self.buffer = self.buffer.slice(self.lineStart);
+                self.scanFrom -= self.lineStart;
+                self.lineStart = 0;
             }
+            self.buffer.push(...next.value);
         }
     }
 }
@@ -670,7 +691,6 @@ isolated function decodeLine(byte[] lineBytes) returns string|ai:Error {
     return line;
 }
 
-
 # Closes the span of a streamed response on a separate strand. Closing a span makes its parent the
 # current span of the strand that closes it, so closing it on the strand that reads the stream would
 # nest that strand's later spans under the call that opened the stream.
@@ -679,6 +699,8 @@ isolated function decodeLine(byte[] lineBytes) returns string|ai:Error {
 # + err - The error the stream ended with, if any
 isolated function closeStreamSpan(StreamSpan span, error? err = ()) {
     future<()> closed = start span.close(err);
+    // The compiler types `wait` on a `future<()>` as `error?`, so the result must be taken. A panic while
+    // closing the span comes back out of `wait` as a panic, not as this error, so the log is only a guard.
     error? result = wait closed;
     if result is error {
         log:printError("Failed to close the span of a streaming response", result);
