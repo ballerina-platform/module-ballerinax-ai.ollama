@@ -8,6 +8,53 @@
 
 This module provides a generic API for connecting with Ollama LLM chat completion models.
 
+### Streaming
+
+Alongside `chat` and `generate`, the provider supports streaming responses:
+
+- `chatAsStream` returns a `stream<ai:ChatMessageChunk, ai:Error?>`, normalizing Ollama's
+  newline-delimited JSON onto the same chunk shape every `ballerina/ai` provider uses.
+- `generateAsStream` streams the generated answer as text fragments. Streaming produces
+  text only: structured types have no valid intermediate state, so use `generate` for
+  structured output. When the model stops at its token limit (`numPredict`), the stream
+  ends with an `ai:LlmInvalidGenerationError` after the text received so far.
+
+A stream that ends before Ollama sends its final chunk ends with an `ai:LlmConnectionError`.
+
+```ballerina
+import ballerina/ai;
+import ballerina/io;
+import ballerinax/ai.ollama;
+
+public function main() returns error? {
+    ai:ModelProvider model = check new ollama:ModelProvider("llama3.2");
+
+    stream<string, ai:Error?> answer = check model->generateAsStream(`Explain streaming in one paragraph.`);
+    check from string fragment in answer
+        do {
+            io:print(fragment);
+        };
+}
+```
+
+A `foreach`/`from` over the stream closes it once iteration finishes. When driving the
+stream by hand with `next()`, call `close()` if you stop early. Closing the stream stops
+reading it, but Ollama currently keeps generating the rest of the answer, so a later
+request to the same model may wait until that answer is finished.
+
+The connection's `timeout` limits how long the connection can stay silent, not how long a
+stream can last: a stream that keeps producing tokens isn't cut off. The risk is a long
+wait before the first chunk arrives, for example while Ollama loads the model, evaluates
+a long prompt, or finishes other requests first. Raise `timeout` when that can happen:
+
+```ballerina
+ai:ModelProvider model = check new ollama:ModelProvider("llama3.2", timeout = 300);
+```
+
+Reasoning from thinking models arrives as `reasoning` chunks when Ollama sends it. The
+provider doesn't set Ollama's `think` option, so whether a model sends its reasoning
+depends on the model and on the Ollama version's default.
+
 ## Issues and projects
 
 Issues and Projects tabs are disabled for this repository as this is part of the Ballerina Library. To report bugs, request new features, start new discussions, view project boards, etc., go to the [Ballerina Library parent repository](https://github.com/ballerina-platform/ballerina-standard-library).
@@ -17,7 +64,7 @@ This repository only contains the source code for the module.
 
 ### Prerequisites
 
-1. Download and install Java SE Development Kit (JDK) version 21 (from one of the following locations).
+1. Download and install Java SE Development Kit (JDK) version 25 (from one of the following locations).
 
    - [Oracle](https://www.oracle.com/java/technologies/downloads/)
    - [OpenJDK](https://adoptium.net/)

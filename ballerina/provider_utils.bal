@@ -94,7 +94,10 @@ type ChatContent record {|
     string[] images;
 |};
 
-isolated function generateChatCreationContent(ai:Prompt prompt) returns ChatContent|ai:Error {
+// `addResultsToolDirective` asks the model to answer through the `getResults` tool, as `generate`
+// requires. `generateAsStream` streams a plain-text answer, so it leaves the directive out.
+isolated function generateChatCreationContent(ai:Prompt prompt, boolean addResultsToolDirective = true)
+        returns ChatContent|ai:Error {
     string[] & readonly strings = prompt.strings;
     anydata[] insertions = prompt.insertions;
     string promptStr = "";
@@ -134,7 +137,9 @@ isolated function generateChatCreationContent(ai:Prompt prompt) returns ChatCont
         promptStr += str;
     }
 
-    promptStr += addToolDirective();
+    if addResultsToolDirective {
+        promptStr += addToolDirective();
+    }
     return {text: promptStr.trim(), images};
 }
 
